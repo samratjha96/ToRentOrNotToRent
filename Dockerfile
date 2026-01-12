@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir uv
 COPY app.py .
 
 # Expose port
-EXPOSE 8847
+EXPOSE 8739
 
 # Run the application using uv (reads PEP 723 inline dependencies)
-CMD ["uv", "run", "app.py", "--host", "0.0.0.0", "--port", "8847"]
+CMD ["uv", "run", "app.py", "--host", "0.0.0.0", "--port", "8739"]

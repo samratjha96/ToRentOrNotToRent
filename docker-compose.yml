@@ -1,12 +1,12 @@
 services:
-  homebuycalc:
+  app:
     build: .
-    container_name: homebuycalc
+    container_name: homebuycalculator
     ports:
-      - "8847:8847"
+      - "8739:8739"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8847/"]
+      test: ["CMD", "curl", "-f", "http://localhost:8739/"]
       interval: 30s
       timeout: 10s
       retries: 3

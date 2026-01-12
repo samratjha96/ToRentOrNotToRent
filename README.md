@@ -10,7 +10,7 @@ A sleek, modern web app to help you decide whether to **rent** or **buy** a home
 docker compose up -d
 ```
 
-Then open **http://localhost:8847**
+Then open **http://localhost:8739**
 
 ### Option 2: Using uv (Recommended for development)
 
