@@ -9,20 +9,25 @@
 # ///
 """
 FastAPI server for the Home Purchase vs. Rent Financial Analysis tool.
-Provides a clean, user-friendly web interface for non-technical users.
+
+The financial logic lives in homebuyer.py (stdlib only), which is also
+runnable on its own with `python3 homebuyer.py`. This file is the hosted
+web layer: pydantic validation, an HTML form, and one JSON endpoint.
 
 Usage:
     uv run app.py
-    
+
 Then open http://localhost:8000 in your browser.
 """
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from dataclasses import asdict
 from typing import List, Optional
-import math
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+import homebuyer
 
 app = FastAPI(
     title="To Rent or Not to Rent",
@@ -30,73 +35,50 @@ app = FastAPI(
 )
 
 
-# =============================================================================
-# DATA MODELS
-# =============================================================================
-
-
 class AnalysisInput(BaseModel):
-    """Input parameters for the rent vs buy analysis."""
+    """Input parameters validated for the public API."""
 
-    # Income
     gross_income: float = Field(..., description="Adjusted Gross Income ($)", ge=0)
     filing_status: int = Field(
         ..., description="1=Single, 2=Married Joint, 3=Married Sep, 4=Head of Household"
     )
-    exemptions: int = Field(..., description="Number of exemptions", ge=1)
+    exemptions: int = Field(0, description="Number of exemptions (Virginia only)", ge=0)
 
-    # House
     purchase_price: float = Field(..., description="Home purchase price ($)", gt=0)
     down_payment: float = Field(..., description="Down payment ($)", ge=0)
-    property_tax_rate: float = Field(
-        ..., description="Property tax rate (% per year)", ge=0
-    )
+    property_tax_rate: float = Field(..., description="Property tax rate (% per year)", ge=0)
 
-    # Mortgage
     interest_rate: float = Field(..., description="Mortgage interest rate (%)", gt=0)
     loan_term: int = Field(..., description="Loan term in years", ge=1)
 
-    # Escalation rates
-    home_appreciation: float = Field(
-        ..., description="Home value appreciation (% per year)"
-    )
+    home_appreciation: float = Field(..., description="Home value appreciation (% per year)")
     income_growth: float = Field(..., description="Income growth (% per year)")
     expense_growth: float = Field(..., description="Home expense growth (% per year)")
 
-    # Rent
     monthly_rent: float = Field(..., description="Monthly rent + utilities ($)", ge=0)
     rent_escalation: float = Field(..., description="Rent escalation (% per year)")
 
-    # Other deductions
     medical_expenses: float = Field(0, description="Medical expenses ($)", ge=0)
     personal_property_tax: float = Field(0, description="Personal property tax ($)", ge=0)
-    charitable_contributions: float = Field(
-        0, description="Charitable contributions ($)", ge=0
-    )
+    charitable_contributions: float = Field(0, description="Charitable contributions ($)", ge=0)
 
-    # Investment
-    investment_return: float = Field(
-        ..., description="After-tax investment return (%)"
-    )
+    investment_return: float = Field(..., description="After-tax investment return (%)")
+    inflation_rate: float = Field(2.4, description="Inflation rate (% per year)")
 
 
 class YearResult(BaseModel):
-    """Results for a single year of analysis."""
-
     year: int
-    decision: str  # "BUY" or "RENT"
-    re_cost_pv: float  # Present value of real estate costs
-    rent_pv: float  # Present value of cumulative rent
-    difference: float  # rent_pv - re_cost_pv
-    equity: float  # Cumulative principal paid
-    tax_savings: float  # Annual tax savings from itemizing
-    home_value: float  # Appreciated home value
-    loan_balance: float  # Remaining mortgage balance
+    decision: str
+    re_cost_pv: float
+    rent_pv: float
+    difference: float
+    equity: float
+    tax_savings: float
+    home_value: float
+    loan_balance: float
 
 
 class AnalysisResult(BaseModel):
-    """Complete analysis results."""
-
     monthly_payment: float
     annual_payment: float
     loan_amount: float
@@ -106,285 +88,32 @@ class AnalysisResult(BaseModel):
     years: List[YearResult]
 
 
-# =============================================================================
-# TAX CALCULATION FUNCTIONS (2026 Tax Brackets - Estimated)
-# Based on IRS inflation adjustments (~2.8% annually from 2024)
-# =============================================================================
-
-
-def calc_tax_single(income: float) -> float:
-    """Federal tax for single filers - 2026 estimated brackets."""
-    if income < 0:
-        income = 0
-    if income <= 12250:
-        return 0.10 * income
-    if income <= 49850:
-        return 1225 + 0.12 * (income - 12250)
-    if income <= 106300:
-        return 5737 + 0.22 * (income - 49850)
-    if income <= 203000:
-        return 18156 + 0.24 * (income - 106300)
-    if income <= 257750:
-        return 41364 + 0.32 * (income - 203000)
-    if income <= 644500:
-        return 58884 + 0.35 * (income - 257750)
-    return 194246.50 + 0.37 * (income - 644500)
-
-
-def calc_tax_married_joint(income: float) -> float:
-    """Federal tax for married filing jointly - 2026 estimated brackets."""
-    if income < 0:
-        income = 0
-    if income <= 24550:
-        return 0.10 * income
-    if income <= 99750:
-        return 2455 + 0.12 * (income - 24550)
-    if income <= 212600:
-        return 11479 + 0.22 * (income - 99750)
-    if income <= 406050:
-        return 36306 + 0.24 * (income - 212600)
-    if income <= 515550:
-        return 82734 + 0.32 * (income - 406050)
-    if income <= 773550:
-        return 117774 + 0.35 * (income - 515550)
-    return 208074 + 0.37 * (income - 773550)
-
-
-def calc_tax_married_sep(income: float) -> float:
-    """Federal tax for married filing separately - 2026 estimated brackets."""
-    if income < 0:
-        income = 0
-    if income <= 12250:
-        return 0.10 * income
-    if income <= 49850:
-        return 1225 + 0.12 * (income - 12250)
-    if income <= 106300:
-        return 5737 + 0.22 * (income - 49850)
-    if income <= 203000:
-        return 18156 + 0.24 * (income - 106300)
-    if income <= 257750:
-        return 41364 + 0.32 * (income - 203000)
-    if income <= 386750:
-        return 58884 + 0.35 * (income - 257750)
-    return 104034 + 0.37 * (income - 386750)
-
-
-def calc_tax_head_household(income: float) -> float:
-    """Federal tax for head of household - 2026 estimated brackets."""
-    if income < 0:
-        income = 0
-    if income <= 17500:
-        return 0.10 * income
-    if income <= 66750:
-        return 1750 + 0.12 * (income - 17500)
-    if income <= 106300:
-        return 7660 + 0.22 * (income - 66750)
-    if income <= 203000:
-        return 16361 + 0.24 * (income - 106300)
-    if income <= 257750:
-        return 39569 + 0.32 * (income - 203000)
-    if income <= 644500:
-        return 57089 + 0.35 * (income - 257750)
-    return 192451.50 + 0.37 * (income - 644500)
-
-
-def calc_federal_tax(income: float, status: int) -> float:
-    """Calculate federal tax based on filing status."""
-    tax_functions = {
-        1: calc_tax_single,
-        2: calc_tax_married_joint,
-        3: calc_tax_married_sep,
-        4: calc_tax_head_household,
-    }
-    return tax_functions.get(status, calc_tax_single)(income)
-
-
-def calc_state_tax(income: float) -> float:
-    """Virginia state income tax - 2026 (brackets unchanged, not indexed)."""
-    if income < 0:
-        income = 0
-    if income <= 3000:
-        return 0.02 * income
-    if income <= 5000:
-        return 60 + 0.03 * (income - 3000)
-    if income <= 17000:
-        return 120 + 0.05 * (income - 5000)
-    return 720 + 0.0575 * (income - 17000)
-
-
-# =============================================================================
-# ANALYSIS ENGINE
-# =============================================================================
-
-
 def run_analysis(params: AnalysisInput) -> AnalysisResult:
-    """Run the complete rent vs buy analysis."""
-
-    # Standard deduction by status (2026 estimated - ~2.8% annual increase from 2024)
-    standard_deductions = {1: 15450, 2: 30900, 3: 15450, 4: 23200}
-    DS = standard_deductions.get(params.filing_status, 15450)
-
-    # Calculate taxable income (personal exemptions eliminated federally in 2018,
-    # but we keep a simplified model - exemptions now only affect state taxes)
-    S = params.gross_income - DS
-    S1 = S
-
-    # House setup
-    SP = params.purchase_price
-    DP = params.down_payment
-    loan_amount = SP - DP
-
-    # Closing costs: 2.5% of price + 1% points on loan
-    closing_costs = SP * 0.025 + 0.01 * loan_amount
-
-    # Annual maintenance = 3% of home value
-    annual_maintenance = SP * 0.03
-
-    # Convert rates from percentage to decimal
-    I = params.interest_rate / 100
-    E = params.home_appreciation / 100
-    E1 = params.income_growth / 100
-    E2 = params.rent_escalation / 100
-    E3 = params.expense_growth / 100
-    RTP = params.property_tax_rate / 100
-    DISC = 1 + params.investment_return / 100
-
-    T = params.loan_term
-    K = min(T, 20)  # Analyze up to 20 years
-
-    # Calculate amortization
-    EQ = [0.0] * 51  # Principal paid each year
-    IN = [0.0] * 51  # Interest paid each year
-
-    months_remaining = T * 12
-    principal_balance = loan_amount
-    monthly_rate = I / 12
-
-    for year in range(1, K + 1):
-        for _ in range(12):
-            if months_remaining <= 0:
-                break
-            rate_factor = (1 + monthly_rate) ** months_remaining
-            payment = principal_balance * monthly_rate * rate_factor / (rate_factor - 1)
-            interest_portion = principal_balance * monthly_rate
-            principal_portion = payment - interest_portion
-            EQ[year] += principal_portion
-            IN[year] += interest_portion
-            months_remaining -= 1
-            principal_balance -= principal_portion
-
-    monthly_payment = loan_amount * monthly_rate * (1 + monthly_rate) ** (T * 12) / (
-        (1 + monthly_rate) ** (T * 12) - 1
-    )
-
-    # Year-by-year analysis
-    results = []
-    RT = params.monthly_rent * 12  # Annual rent
-    RT1 = RT
-    TS = 0  # Cumulative tax savings
-    EX = annual_maintenance
-    EX1 = annual_maintenance
-    EQ_total = 0
-    RTAX1 = 0
-    TOT = monthly_payment * 12
-    TOT1 = TOT
-    DPL = DP + closing_costs
-    S_current = S
-
-    REALTOR_FEE = 0.06
-
-    for R in range(1, K + 1):
-        # Tax without house
-        TAX1 = calc_federal_tax(S_current, params.filing_status)
-
-        # Calculate state tax and itemized deductions
-        # Virginia exemptions: ~$980 per person for 2026 (estimated)
-        SV = params.gross_income
-        BP = params.exemptions * 980
-        BP1 = {1: 8500, 3: 8500}.get(params.filing_status, 17000)  # VA standard deduction 2026 est.
-        SV = SV - BP - BP1
-        VTAX = calc_state_tax(SV)
-
-        # Property tax (escalated)
-        escalated_price = SP * ((1 + E) ** R)
-        RTAX = RTP * escalated_price
-
-        # Itemized deductions
-        AGI = params.gross_income
-        medical_floor = AGI * 0.075
-        D1 = max(0, params.medical_expenses - medical_floor)
-        D2 = VTAX + RTAX + params.personal_property_tax
-        D3 = IN[R]
-        D4 = params.charitable_contributions
-        total_itemized = D1 + D2 + D3 + D4
-        Z = max(total_itemized, DS)
-
-        RTAX1 = RTAX + RTAX1 * DISC
-
-        # Tax with house
-        S_adjusted = S_current - Z + DS
-        TAX = calc_federal_tax(S_adjusted, params.filing_status) if Z != DS else TAX1
-
-        tax_savings_year = TAX1 - TAX
-        TS = TS + tax_savings_year
-
-        EQ_total += EQ[R]
-        BOL = loan_amount - EQ_total
-
-        DPL = DPL * DISC
-        SP1 = SP * ((1 + E) ** R) * (1 - REALTOR_FEE)
-
-        TOT = TOT * DISC
-        EX = EX * DISC
-
-        PROF2 = -(SP1 + TS - TOT - BOL - DPL - EX - RTAX1)
-        PROF3 = PROF2 / (1.05**R)
-
-        TOT = TOT + TOT1
-        EX1 = EX1 * (1 + E3)
-        RT1 = RT1 * (1 + E2)
-        TS = TS * DISC
-        EX = EX + EX1
-
-        RT = RT * DISC
-        RT2 = RT / (1.05**R)
-        RT3 = RT2 - PROF3
-        decision = "BUY" if RT3 >= 0 else "RENT"
-
-        results.append(
-            YearResult(
-                year=R,
-                decision=decision,
-                re_cost_pv=round(PROF3, 2),
-                rent_pv=round(RT2, 2),
-                difference=round(RT3, 2),
-                equity=round(EQ_total, 2),
-                tax_savings=round(tax_savings_year, 2),
-                home_value=round(SP * ((1 + E) ** R), 2),
-                loan_balance=round(BOL, 2),
-            )
+    core_input = homebuyer.AnalysisInput(**params.model_dump())
+    core_result = homebuyer.run_analysis(core_input)
+    years = [
+        YearResult(
+            year=y.year,
+            decision=y.decision,
+            re_cost_pv=round(y.re_cost_pv, 2),
+            rent_pv=round(y.rent_pv, 2),
+            difference=round(y.difference, 2),
+            equity=round(y.equity, 2),
+            tax_savings=round(y.tax_savings, 2),
+            home_value=round(y.home_value, 2),
+            loan_balance=round(y.loan_balance, 2),
         )
-
-        RT = RT + params.monthly_rent * 12 * ((1 + E2) ** R)
-        S_current = S_current * (1 + E1)
-
-    # Find crossover year
-    crossover = next((r.year for r in results if r.decision == "BUY"), None)
-
+        for y in core_result.years
+    ]
     return AnalysisResult(
-        monthly_payment=round(monthly_payment, 2),
-        annual_payment=round(monthly_payment * 12, 2),
-        loan_amount=round(loan_amount, 2),
-        closing_costs=round(closing_costs, 2),
-        annual_maintenance=round(annual_maintenance, 2),
-        crossover_year=crossover,
-        years=results,
+        monthly_payment=round(core_result.monthly_payment, 2),
+        annual_payment=round(core_result.annual_payment, 2),
+        loan_amount=round(core_result.loan_amount, 2),
+        closing_costs=round(core_result.closing_costs, 2),
+        annual_maintenance=round(core_result.annual_maintenance, 2),
+        crossover_year=core_result.crossover_year,
+        years=years,
     )
-
-
-# =============================================================================
-# API ENDPOINTS
-# =============================================================================
 
 
 @app.post("/api/analyze", response_model=AnalysisResult)
@@ -995,7 +724,7 @@ def get_html_template() -> str:
                                 <span class="tip">?<span class="tip-content">Varies by county, typically 0.5–2% of home value per year.</span></span>
                             </label>
                             <div class="field-input has-suffix">
-                                <input type="number" id="propertyTaxRate" value="1.2" min="0" max="10" step="0.1" required>
+                                <input type="number" id="propertyTaxRate" value="1.2" min="0" max="10" step="0.0001" required>
                                 <span class="suffix">%</span>
                             </div>
                         </div>
@@ -1063,9 +792,19 @@ def get_html_template() -> str:
                                 <span class="suffix">%</span>
                             </div>
                         </div>
+                        <div class="field">
+                            <label class="field-label">
+                                Inflation Rate
+                                <span class="tip">?<span class="tip-content">Used to discount future dollars to today's value. Recent CPI ~2.4%.</span></span>
+                            </label>
+                            <div class="field-input has-suffix">
+                                <input type="number" id="inflationRate" value="2.4" min="0" max="20" step="0.1" required>
+                                <span class="suffix">%</span>
+                            </div>
+                        </div>
                     </div>
                 </div>
-                
+
                 <!-- Rent -->
                 <div class="section">
                     <div class="section-header">
@@ -1255,7 +994,8 @@ def get_html_template() -> str:
                 medical_expenses: parseFloat(document.getElementById('medicalExpenses').value) || 0,
                 personal_property_tax: parseFloat(document.getElementById('personalPropertyTax').value) || 0,
                 charitable_contributions: parseFloat(document.getElementById('charitableContributions').value) || 0,
-                investment_return: parseFloat(document.getElementById('investmentReturn').value)
+                investment_return: parseFloat(document.getElementById('investmentReturn').value),
+                inflation_rate: parseFloat(document.getElementById('inflationRate').value)
             };
             
             try {

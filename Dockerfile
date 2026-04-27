@@ -6,7 +6,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir uv
 
 # Copy application
-COPY app.py .
+COPY app.py homebuyer.py ./
 
 # Expose port
 EXPOSE 8739
